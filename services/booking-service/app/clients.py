@@ -12,7 +12,7 @@ import logging
 
 import httpx
 
-from . import config
+from . import config, obs
 from .errors import AppError
 from .logging_setup import correlation_id_var
 
@@ -41,12 +41,16 @@ def _post(service: str, url: str, body: dict, timeout: float,
     """POST with a timeout. Network problems become 503 <SERVICE>_UNAVAILABLE."""
     unavailable = f"{service.upper()}_SERVICE_UNAVAILABLE"
     try:
-        return httpx.post(url, json=body, headers=_headers(extra_headers), timeout=timeout)
+        resp = httpx.post(url, json=body, headers=_headers(extra_headers), timeout=timeout)
+        obs.DEPENDENCY_CALLS.labels(service, "error" if resp.status_code >= 500 else "ok").inc()
+        return resp
     except httpx.TimeoutException:
+        obs.DEPENDENCY_CALLS.labels(service, "timeout").inc()
         log.warning("call to %s timed out after %ss", service, timeout,
                     extra={"target": url})
         raise AppError(503, unavailable, f"{service} service did not answer in time")
     except httpx.HTTPError as exc:
+        obs.DEPENDENCY_CALLS.labels(service, "unreachable").inc()
         log.warning("call to %s failed: %s", service, type(exc).__name__, extra={"target": url})
         raise AppError(503, unavailable, f"{service} service is not reachable")
 

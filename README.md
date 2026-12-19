@@ -2,6 +2,8 @@
 
 ## Mumbai Local Tracker: end-to-end observability for ticketing and payments
 
+> **Team NOVA submission guide (what was built, how to verify, demo script): [docs/NOVA_SUBMISSION.md](docs/NOVA_SUBMISSION.md)**
+
 This repository is a working **Mumbai Local ticketing and payment system** (5 FastAPI microservices and MySQL) next to an
 **empty Grafana LGTM stack** (Grafana, Loki, Tempo, Prometheus and an OpenTelemetry Collector).
 
@@ -121,7 +123,8 @@ PROBLEM_STATEMENT.md   task and judging criteria
 docs/                  API contracts and business rules BR1-BR4
 services/              frontend, booking, seat, payment, notification, mock-gateway
 observability/         Collector, Prometheus, Tempo and Grafana datasource config
-scripts/               rush_hour_sim.py, e2e_booking_flow.py
+scripts/               traffic sims, k6, chaos/blind drills, dashboard + alert generators, MCP smoke test
+services/copilot       Rail Rakshak AI backend (OpenAI + mcp-grafana); UI in services/orderpulse-ui
 ```
 
 ## Ground Rules for Participants

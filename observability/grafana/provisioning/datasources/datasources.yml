@@ -2,6 +2,7 @@
 apiVersion: 1
 
 datasources:
+  # Metrics. Exemplars (trace_id) on latency/error series open the exact Tempo waterfall.
   - name: Prometheus
     uid: prometheus
     type: prometheus
@@ -9,17 +10,62 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     editable: true
+    jsonData:
+      httpMethod: POST
+      timeInterval: 15s
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo
 
+  # Traces. Span -> logs by trace id, span -> metrics for the same service.
   - name: Tempo
     uid: tempo
     type: tempo
     access: proxy
     url: http://tempo:3200
     editable: true
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: "-1m"
+        spanEndTimeShift: "1m"
+        filterByTraceID: false
+        filterBySpanID: false
+        customQuery: true
+        query: '{service_name="$${__span.tags["service.name"]}"} | trace_id="$${__trace.traceId}"'
+      tracesToMetrics:
+        datasourceUid: prometheus
+        spanStartTimeShift: "-5m"
+        spanEndTimeShift: "5m"
+        tags:
+          - key: service.name
+            value: service
+        queries:
+          - name: Request rate
+            query: 'sum(rate(http_requests_total{$$__tags}[1m]))'
+          - name: p95 latency
+            query: 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{$$__tags}[1m])))'
+      nodeGraph:
+        enabled: true
+      search:
+        hide: false
+      lokiSearch:
+        datasourceUid: loki
 
+  # Logs. trace_id (OTLP structured metadata) becomes a link into Tempo.
   - name: Loki
     uid: loki
     type: loki
     access: proxy
     url: http://loki:3100
     editable: true
+    jsonData:
+      maxLines: 1000
+      derivedFields:
+        - name: trace_id
+          label: trace_id
+          matcherType: label
+          matcherRegex: trace_id
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+          urlDisplayLabel: Open trace in Tempo

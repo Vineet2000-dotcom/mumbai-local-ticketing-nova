@@ -7,7 +7,7 @@ Endpoints:
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from .. import db
+from .. import db, obs
 from ..errors import AppError
 from ..logging_setup import setup_logging
 from ..rules import validate_type
@@ -44,6 +44,7 @@ def _to_out(row: db.Notification) -> NotificationOut:
 @router.post("", status_code=201)
 def create_notification(body: NotificationCreate):
     if not validate_type(body.type):
+        obs.count(body.type, "rejected")
         raise AppError(400, "VALIDATION_ERROR", "type must be a non-empty string up to 64 chars")
 
     session = db.SessionLocal()
@@ -63,6 +64,7 @@ def create_notification(body: NotificationCreate):
             row.id, row.booking_id, row.type,
         )
 
+        obs.count(row.type, "recorded")
         return {"notificationId": row.id}
     finally:
         session.close()

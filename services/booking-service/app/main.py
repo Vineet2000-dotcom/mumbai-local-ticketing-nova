@@ -41,3 +41,9 @@ def health():
 from .api.bookings import router as bookings_router  # noqa: E402
 
 app.include_router(bookings_router)
+
+
+# Observability: traces, /metrics, PII masking, log<->trace ids (see app/telemetry.py).
+from . import telemetry  # noqa: E402
+
+telemetry.init(SERVICE_NAME, app, log)  # engine is created lazily; patched globally

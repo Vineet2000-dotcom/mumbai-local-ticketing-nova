@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "grafana": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i", "--env-file", ".env.mcp", "mcp/grafana", "-t", "stdio"]
+    }
+  }
+}

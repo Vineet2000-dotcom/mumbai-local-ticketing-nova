@@ -8,6 +8,88 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 160
+    spike_limit_mib: 40
+
+  # --- Noise: drop liveness probes (also excluded at the SDK; this is the safety net) ---
+  filter/health_traces:
+    error_mode: ignore
+    traces:
+      span:
+        - 'IsMatch(attributes["http.target"], "^/(health|metrics)")'
+        - 'IsMatch(attributes["http.route"], "^/(health|metrics)")'
+        - 'IsMatch(attributes["url.path"], "^/(health|metrics)")'
+  filter/health_logs:
+    error_mode: ignore
+    logs:
+      log_record:
+        - 'IsMatch(body, ".*(request|response).*/(health|metrics).*")'
+
+  # --- PII: second layer of defence. The SDK already masks; this guarantees nothing
+  #     with an e-mail shape or a known PII key reaches Tempo or Loki. ---
+  transform/redact:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - 'set(attributes["customerEmail"], "[redacted]") where attributes["customerEmail"] != nil'
+          - 'set(attributes["customer_email"], "[redacted]") where attributes["customer_email"] != nil'
+          - 'set(attributes["recipient"], "[redacted]") where attributes["recipient"] != nil'
+          - 'replace_all_patterns(attributes, "value", "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z]{2,}", "[redacted-email]")'
+          - 'replace_pattern(name, "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z]{2,}", "[redacted-email]")'
+      - context: spanevent
+        statements:
+          - 'replace_all_patterns(attributes, "value", "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z]{2,}", "[redacted-email]")'
+    log_statements:
+      - context: log
+        statements:
+          - 'set(attributes["customerEmail"], "[redacted]") where attributes["customerEmail"] != nil'
+          - 'set(attributes["customer_email"], "[redacted]") where attributes["customer_email"] != nil'
+          - 'set(attributes["recipient"], "[redacted]") where attributes["recipient"] != nil'
+          - 'replace_all_patterns(attributes, "value", "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z]{2,}", "[redacted-email]")'
+          - 'replace_pattern(body, "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z]{2,}", "[redacted-email]")'
+
+  # --- Loki hygiene: promote only low-cardinality resource attributes to labels ---
+  resource/loki:
+    attributes:
+      - action: insert
+        key: loki.resource.labels
+        value: service.name, service.namespace, deployment.environment
+
+  # --- Cost: keep 100% of what matters, a sample of routine successes ---
+  tail_sampling:
+    decision_wait: 12s          # longer than a full booking+payment round trip
+    num_traces: 20000
+    expected_new_traces_per_sec: 100
+    policies:
+      - name: keep-errors
+        type: status_code
+        status_code: {status_codes: [ERROR]}
+      - name: keep-slow
+        type: latency
+        latency: {threshold_ms: 1000}
+      - name: keep-exemplar-linked      # any trace a Prometheus exemplar points at
+        type: string_attribute
+        string_attribute: {key: sampling.keep, values: ["true"]}
+      - name: keep-refund-required
+        type: string_attribute
+        string_attribute: {key: refund.required, values: ["true"]}
+      - name: keep-hold-expiry
+        type: ottl_condition
+        ottl_condition:
+          error_mode: ignore
+          span:
+            - 'name == "seat.expiry_sweep"'
+            - 'name == "seat.hold_expired"'
+      - name: keep-http-5xx-4xx-conflicts
+        type: numeric_attribute
+        numeric_attribute: {key: http.status_code, min_value: 400, max_value: 599}
+      - name: sample-routine
+        type: probabilistic
+        probabilistic: {sampling_percentage: 10}
+
   batch:
 
 exporters:
@@ -26,18 +108,23 @@ exporters:
     verbosity: basic
 
 service:
+  telemetry:
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888     # otelcol_receiver_accepted_* vs otelcol_exporter_sent_* = savings
+
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
-      exporters: [otlp/tempo, debug]
+      processors: [memory_limiter, filter/health_traces, transform/redact, tail_sampling, batch]
+      exporters: [otlp/tempo]
 
     metrics:
       receivers: [otlp]
-      processors: [batch]
-      exporters: [prometheus, debug]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
 
     logs:
       receivers: [otlp]
-      processors: [batch]
-      exporters: [otlphttp/loki, debug]
+      processors: [memory_limiter, filter/health_logs, transform/redact, resource/loki, batch]
+      exporters: [otlphttp/loki]

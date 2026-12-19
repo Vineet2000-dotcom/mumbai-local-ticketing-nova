@@ -2,12 +2,25 @@
 """Fake payment gateway for the Mumbai Local Observability Hackathon."""
 
 import asyncio
+import logging
 import os
 import random
+import sys
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from prometheus_client import Counter
+from pythonjsonlogger import jsonlogger
+
+SERVICE_NAME = "mock-gateway"
+
+log = logging.getLogger(SERVICE_NAME)
+_handler = logging.StreamHandler(sys.stdout)
+_handler.setFormatter(jsonlogger.JsonFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+log.handlers = [_handler]
+log.setLevel(logging.INFO)
+log.propagate = False
 
 app = FastAPI(title="Mock Payment Gateway", version="1.1.0")
 
@@ -25,6 +38,11 @@ MYSTERY_DELAY_MIN = float(os.getenv("MYSTERY_DELAY_MIN", "1.5"))
 MYSTERY_DELAY_MAX = float(os.getenv("MYSTERY_DELAY_MAX", "4.5"))
 
 
+GATEWAY_RESPONSES = Counter(
+    "mock_gateway_responses_total", "Mock gateway charge responses by fault mode and result",
+    ["mode", "result"])   # result: approved | failed
+
+
 class Charge(BaseModel):
     bookingId: str
     amount: float
@@ -35,6 +53,8 @@ class Mode(BaseModel):
 
 
 def gateway_error(code: str, message: str):
+    GATEWAY_RESPONSES.labels(state["mode"], "failed").inc()
+    log.warning("gateway failure: %s", code, extra={"gatewayMode": state["mode"]})
     return JSONResponse(
         status_code=503,
         content={
@@ -57,6 +77,9 @@ def health():
 @app.post("/charge")
 async def charge(body: Charge):
     mode = state["mode"]
+    from opentelemetry import trace
+    trace.get_current_span().set_attributes({"gateway.mode": mode, "booking.id": body.bookingId,
+                                             "payment.amount_inr": body.amount})
 
     # Existing failure modes
     if mode == "down":
@@ -95,6 +118,8 @@ async def charge(body: Charge):
                 "Unexpected payment gateway response"
             )
 
+    GATEWAY_RESPONSES.labels(mode, "approved").inc()
+    log.info("gateway approved", extra={"gatewayMode": mode, "bookingId": body.bookingId})
     return {
         "status": "APPROVED",
         "bookingId": body.bookingId,
@@ -123,5 +148,12 @@ def set_mode(body: Mode):
             }
         )
 
+    log.warning("gateway mode changed", extra={"gatewayMode": body.mode, "previous": state["mode"]})
     state["mode"] = body.mode
     return {"mode": state["mode"]}
+
+
+# Observability: traces, /metrics, PII masking, log<->trace ids (see app/telemetry.py).
+from . import telemetry  # noqa: E402
+
+telemetry.init(SERVICE_NAME, app, log)

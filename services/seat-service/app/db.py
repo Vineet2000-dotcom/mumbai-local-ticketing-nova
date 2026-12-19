@@ -139,3 +139,13 @@ def expire_holds(now: datetime) -> int:
             .values(status=AVAILABLE, booking_id=None, hold_expires_at=None))
     with engine.begin() as conn:
         return conn.execute(stmt).rowcount
+
+
+def expiring_holds(now: datetime) -> list[tuple[str, int]]:
+    """(booking_id, event_id) of every hold the next expire_holds(now) will release.
+    Read-only; used only to attribute the sweep to bookings in traces."""
+    stmt = (select(seats.c.booking_id, seats.c.event_id)
+            .where(seats.c.status == HELD, seats.c.hold_expires_at < now)
+            .distinct())
+    with engine.connect() as conn:
+        return [(r.booking_id, r.event_id) for r in conn.execute(stmt) if r.booking_id]

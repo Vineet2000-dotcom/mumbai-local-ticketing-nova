@@ -6,7 +6,7 @@ touches a SOLD seat and running it twice, or in several worker processes at once
 import asyncio
 import logging
 
-from . import config, rules
+from . import config, obs, rules
 
 log = logging.getLogger("seat-service")
 
@@ -18,6 +18,7 @@ async def run_forever() -> None:
             expired = (await asyncio.to_thread(rules.expire_holds))["expiredCount"]
             if expired:
                 log.info("expiry job released %s expired hold(s)", expired)
-        except Exception:  # a DB outage must not kill the job; try again next round
+        except Exception as exc:  # a DB outage must not kill the job; try again next round
+            obs.record_sweep_error(exc)
             log.exception("expiry job failed; retrying in %ss", config.EXPIRY_INTERVAL_SECONDS)
         await asyncio.sleep(config.EXPIRY_INTERVAL_SECONDS)
