@@ -138,8 +138,8 @@ class Tools:
             return json.dumps([{"traceID": t["traceID"], "root": t.get("rootTraceName"),
                                 "service": t.get("rootServiceName"), "durationMs": t.get("durationMs"),
                                 "serviceStats": t.get("serviceStats")} for t in d.get("traces", [])])
-        except (ValueError, KeyError):
-            return raw
+        except (ValueError, KeyError, AttributeError, TypeError):
+            return "[]"   # Tempo answered with no traces (or a non-JSON body)
 
     def tempo_trace(self, trace_id: str) -> str:
         if not _TRACE_ID.match(trace_id or ""):

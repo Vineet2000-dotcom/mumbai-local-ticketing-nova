@@ -235,7 +235,7 @@ services:
       - tempo_data:/tmp/tempo
     ports:
       - "3200:3200"
-    mem_limit: 256m
+    mem_limit: 512m   # 256m thrashed (GC) once drills filled the WAL; searches timed out
     restart: unless-stopped
 
   # Loki
