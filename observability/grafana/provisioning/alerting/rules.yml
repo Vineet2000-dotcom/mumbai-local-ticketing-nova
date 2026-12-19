@@ -1,0 +1,567 @@
+{
+ "apiVersion": 1,
+ "groups": [
+  {
+   "orgId": 1,
+   "name": "money-at-risk",
+   "folder": "Mumbai Local SRE",
+   "interval": "30s",
+   "rules": [
+    {
+     "uid": "ml-paid-no-ticket",
+     "title": "Paid without ticket (REFUND_REQUIRED)",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "OK",
+     "isPaused": false,
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "prometheus",
+       "model": {
+        "refId": "A",
+        "expr": "sum(refund_required_total) - (sum(refund_required_total offset 5m) or vector(0))",
+        "instant": true,
+        "range": false,
+        "intervalMs": 1000,
+        "maxDataPoints": 43200
+       }
+      },
+      {
+       "refId": "B",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "B",
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "max",
+        "settings": {
+         "mode": "dropNN"
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "B",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "labels": {
+      "severity": "critical",
+      "team": "mumbai-local-sre"
+     },
+     "annotations": {
+      "summary": "Money taken but no ticket issued: {{ $values.B }} booking(s) in the last 5m",
+      "description": "The gateway approved a payment after the seat hold expired. Each case needs a refund. Open the Tempo trace for the bookingId, the failing hop (seat confirm) and the rupee amount.",
+      "dashboard": "http://localhost:3000/d/ml-risk",
+      "tempo_traces": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7B%20span.refund.required%20%3D%20%5C%22true%5C%22%20%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "loki_logs": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bservice_name%3D%5C%22booking-service%5C%22%7D%20%7C%3D%20%5C%22REFUND_REQUIRED%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D"
+     }
+    },
+    {
+     "uid": "ml-hold-expiry-spike",
+     "title": "High hold-expiry spike",
+     "condition": "C",
+     "for": "2m",
+     "noDataState": "OK",
+     "execErrState": "OK",
+     "isPaused": false,
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "prometheus",
+       "model": {
+        "refId": "A",
+        "expr": "(sum(increase(seat_holds_expired_total[5m])) > 20) and (sum(increase(booking_transitions_total{status=\"HELD\"}[5m])) >= 20)",
+        "instant": true,
+        "range": false,
+        "intervalMs": 1000,
+        "maxDataPoints": 43200
+       }
+      },
+      {
+       "refId": "B",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "B",
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "max",
+        "settings": {
+         "mode": "dropNN"
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "B",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "labels": {
+      "severity": "warning",
+      "team": "mumbai-local-sre"
+     },
+     "annotations": {
+      "summary": "{{ $values.B }} holds expired in 5m",
+      "description": "Commuters are leaving holds to lapse (slow payments, gateway latency, or UI drop-off). Guarded: only fires when at least 20 bookings were created in the same window.",
+      "dashboard": "http://localhost:3000/d/ml-journey",
+      "tempo_traces": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7B%20name%20%3D%20%5C%22seat.hold_expired%5C%22%20%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "loki_logs": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bservice_name%3D%5C%22seat-service%5C%22%7D%20%7C%3D%20%5C%22expiry%20job%20released%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D"
+     }
+    }
+   ]
+  },
+  {
+   "orgId": 1,
+   "name": "slo-and-latency",
+   "folder": "Mumbai Local SRE",
+   "interval": "1m",
+   "rules": [
+    {
+     "uid": "ml-pay-burn-fast",
+     "title": "Payment SLO fast burn (page)",
+     "condition": "C",
+     "for": "2m",
+     "noDataState": "OK",
+     "execErrState": "OK",
+     "isPaused": false,
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "prometheus",
+       "model": {
+        "refId": "A",
+        "expr": "(((1 - sum(rate(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\",status=~\"2..\"}[5m])) / sum(rate(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\"}[5m]))) / 0.01) > 14.4) and (((1 - sum(rate(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\",status=~\"2..\"}[1h])) / sum(rate(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\"}[1h]))) / 0.01) > 14.4) and (sum(increase(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\"}[5m])) >= 10)",
+        "instant": true,
+        "range": false,
+        "intervalMs": 1000,
+        "maxDataPoints": 43200
+       }
+      },
+      {
+       "refId": "B",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "B",
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "max",
+        "settings": {
+         "mode": "dropNN"
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "B",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "labels": {
+      "severity": "critical",
+      "team": "mumbai-local-sre"
+     },
+     "annotations": {
+      "summary": "Payment error budget burning at {{ $values.B }}x (5m and 1h both > 14.4)",
+      "description": "POST /pay success is below the 99% SLO and the budget would be gone in about 2 days. Guarded: needs 10+ pay requests in 5m.",
+      "dashboard": "http://localhost:3000/d/ml-slo",
+      "tempo_traces": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7B%20status%20%3D%20error%20%26%26%20resource.service.name%20%3D~%20%5C%22payment-service%7Cbooking-service%5C%22%20%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "loki_logs": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bservice_name%3D~%5C%22booking-service%7Cpayment-service%7Cmock-gateway%5C%22%7D%20%7C%20detected_level%3D~%5C%22warn%7Cerror%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D"
+     }
+    },
+    {
+     "uid": "ml-pay-burn-slow",
+     "title": "Payment SLO slow burn (ticket)",
+     "condition": "C",
+     "for": "10m",
+     "noDataState": "OK",
+     "execErrState": "OK",
+     "isPaused": false,
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "prometheus",
+       "model": {
+        "refId": "A",
+        "expr": "(((1 - sum(rate(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\",status=~\"2..\"}[1h])) / sum(rate(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\"}[1h]))) / 0.01) > 6) and (sum(increase(http_requests_total{service=\"booking-service\",route=\"/api/v1/bookings/{booking_id}/pay\"}[5m])) >= 10)",
+        "instant": true,
+        "range": false,
+        "intervalMs": 1000,
+        "maxDataPoints": 43200
+       }
+      },
+      {
+       "refId": "B",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "B",
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "max",
+        "settings": {
+         "mode": "dropNN"
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "B",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "labels": {
+      "severity": "warning",
+      "team": "mumbai-local-sre"
+     },
+     "annotations": {
+      "summary": "Payment error budget burning at {{ $values.B }}x over 1h",
+      "description": "A sustained gateway or seat problem is eating the error budget.",
+      "dashboard": "http://localhost:3000/d/ml-slo",
+      "tempo_traces": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7B%20status%20%3D%20error%20%26%26%20resource.service.name%20%3D~%20%5C%22payment-service%7Cbooking-service%5C%22%20%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "loki_logs": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bservice_name%3D~%5C%22booking-service%7Cpayment-service%7Cmock-gateway%5C%22%7D%20%7C%20detected_level%3D~%5C%22warn%7Cerror%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D"
+     }
+    },
+    {
+     "uid": "ml-gateway-latency",
+     "title": "Payment gateway latency high",
+     "condition": "C",
+     "for": "3m",
+     "noDataState": "OK",
+     "execErrState": "OK",
+     "isPaused": false,
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "prometheus",
+       "model": {
+        "refId": "A",
+        "expr": "(histogram_quantile(0.95, sum by (le) (rate(gateway_call_seconds_bucket[5m]))) > 2) and (sum(increase(gateway_call_seconds_count[5m])) >= 5)",
+        "instant": true,
+        "range": false,
+        "intervalMs": 1000,
+        "maxDataPoints": 43200
+       }
+      },
+      {
+       "refId": "B",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "B",
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "max",
+        "settings": {
+         "mode": "dropNN"
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "B",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "labels": {
+      "severity": "warning",
+      "team": "mumbai-local-sre"
+     },
+     "annotations": {
+      "summary": "Gateway p95 is {{ $values.B }}s",
+      "description": "Gateway p95 above 2s with at least 5 calls in 5m. Slow gateway runs into the 30s hold and the 5s gateway timeout.",
+      "dashboard": "http://localhost:3000/d/ml-payment",
+      "tempo_traces": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7B%20status%20%3D%20error%20%26%26%20resource.service.name%20%3D~%20%5C%22payment-service%7Cbooking-service%5C%22%20%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "loki_logs": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bservice_name%3D~%5C%22booking-service%7Cpayment-service%7Cmock-gateway%5C%22%7D%20%7C%20detected_level%3D~%5C%22warn%7Cerror%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D"
+     }
+    },
+    {
+     "uid": "ml-ticket-issue-lag",
+     "title": "Ticket issue lag (pay-to-ticket p95)",
+     "condition": "C",
+     "for": "3m",
+     "noDataState": "OK",
+     "execErrState": "OK",
+     "isPaused": false,
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "prometheus",
+       "model": {
+        "refId": "A",
+        "expr": "(histogram_quantile(0.95, sum by (le) (rate(pay_to_ticket_seconds_bucket[5m]))) > 5) and (sum(increase(pay_to_ticket_seconds_count[5m])) >= 5)",
+        "instant": true,
+        "range": false,
+        "intervalMs": 1000,
+        "maxDataPoints": 43200
+       }
+      },
+      {
+       "refId": "B",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "B",
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "max",
+        "settings": {
+         "mode": "dropNN"
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "B",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "labels": {
+      "severity": "warning",
+      "team": "mumbai-local-sre"
+     },
+     "annotations": {
+      "summary": "Pay-to-ticket p95 is {{ $values.B }}s",
+      "description": "Commuters wait more than 5s between paying and getting a ticket.",
+      "dashboard": "http://localhost:3000/d/ml-slo",
+      "tempo_traces": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7B%20status%20%3D%20error%20%26%26%20resource.service.name%20%3D~%20%5C%22payment-service%7Cbooking-service%5C%22%20%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "loki_logs": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bservice_name%3D~%5C%22booking-service%7Cpayment-service%7Cmock-gateway%5C%22%7D%20%7C%20detected_level%3D~%5C%22warn%7Cerror%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D"
+     }
+    },
+    {
+     "uid": "ml-dropoff-spike",
+     "title": "Booking drop-off spike",
+     "condition": "C",
+     "for": "5m",
+     "noDataState": "OK",
+     "execErrState": "OK",
+     "isPaused": false,
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "prometheus",
+       "model": {
+        "refId": "A",
+        "expr": "((sum(increase(booking_transitions_total{status=\"CONFIRMED\"}[10m])) / sum(increase(booking_transitions_total{status=\"HELD\"}[10m]))) < 0.5) and (sum(increase(booking_transitions_total{status=\"HELD\"}[10m])) >= 20)",
+        "instant": true,
+        "range": false,
+        "intervalMs": 1000,
+        "maxDataPoints": 43200
+       }
+      },
+      {
+       "refId": "B",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "B",
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "max",
+        "settings": {
+         "mode": "dropNN"
+        }
+       }
+      },
+      {
+       "refId": "C",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "__expr__",
+       "model": {
+        "refId": "C",
+        "type": "threshold",
+        "expression": "B",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "labels": {
+      "severity": "warning",
+      "team": "mumbai-local-sre"
+     },
+     "annotations": {
+      "summary": "Completion rate has fallen below 50%",
+      "description": "Fewer than half of held bookings are confirmed. Guarded: needs 20+ holds in 10m.",
+      "dashboard": "http://localhost:3000/d/ml-journey",
+      "tempo_traces": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7B%20status%20%3D%20error%20%26%26%20resource.service.name%20%3D~%20%5C%22payment-service%7Cbooking-service%5C%22%20%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+      "loki_logs": "http://localhost:3000/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bservice_name%3D~%5C%22booking-service%7Cpayment-service%7Cmock-gateway%5C%22%7D%20%7C%20detected_level%3D~%5C%22warn%7Cerror%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D"
+     }
+    }
+   ]
+  }
+ ]
+}
