@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from fastapi.exceptions import RequestValidationError
-from . import config, db
+from . import config, db, obs
 from .api import router as notifications_router
 from .errors import (AppError, app_error_handler, validation_error_handler,
                      unhandled_error_handler)
@@ -68,6 +68,7 @@ async def degradation_middleware(request: Request, call_next):
         if degradation["delay_seconds"] > 0:
             await asyncio.sleep(degradation["delay_seconds"])
         if random.random() < degradation["failure_rate"]:
+            obs.count("other", "dropped")
             return JSONResponse(
                 status_code=503,
                 content={"code": "NOTIFICATION_UNAVAILABLE",
@@ -93,3 +94,9 @@ def health():
 
 
 app.include_router(notifications_router)
+
+
+# Observability: traces, /metrics, PII masking, log<->trace ids (see app/telemetry.py).
+from . import telemetry  # noqa: E402
+
+telemetry.init(SERVICE_NAME, app, log, engine=db.engine)

@@ -7,10 +7,11 @@ and write a test named test_BR1_... so the report can trace rule -> code -> test
 The rule checks themselves are the WHERE clauses in db.py; a refused UPDATE changes nothing.
 Only after that do we read the seats, to explain the refusal (404 vs 409, which seat).
 """
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import config, db
+from . import config, db, obs
 from .errors import AppError
 
 
@@ -51,6 +52,7 @@ def list_seats(event_id: int) -> list[dict]:
 
 
 # BR1: a seat belongs to one booking at a time (all requested seats are held, or none)
+@obs.counted("hold")
 def hold_seats(booking_id: str, event_id: int, seat_nos: list[str]) -> dict:
     expires_at = _now() + timedelta(seconds=config.HOLD_SECONDS)
     if not db.hold_seats(event_id, seat_nos, booking_id, expires_at):
@@ -65,6 +67,7 @@ def hold_seats(booking_id: str, event_id: int, seat_nos: list[str]) -> dict:
 
 
 # BR2: a seat is sold only while this booking's hold is still valid; a retry of a sale is a no-op
+@obs.counted("confirm")
 def confirm_seats(booking_id: str, event_id: int, seat_nos: list[str]) -> dict:
     if not db.confirm_seats(event_id, seat_nos, booking_id, _now()):
         found = _require_seats(event_id, seat_nos)
@@ -77,6 +80,7 @@ def confirm_seats(booking_id: str, event_id: int, seat_nos: list[str]) -> dict:
 
 
 # BR2: a paid (SOLD) seat is never released; releasing twice is a no-op
+@obs.counted("release")
 def release_seats(booking_id: str, event_id: int, seat_nos: list[str]) -> dict:
     _require_seats(event_id, seat_nos)  # seats are never deleted, so this check cannot go stale
     released = db.release_seats(event_id, seat_nos, booking_id)
@@ -85,4 +89,9 @@ def release_seats(booking_id: str, event_id: int, seat_nos: list[str]) -> dict:
 
 # BR2: a hold expires after HOLD_SECONDS; a paid (SOLD) seat is never released
 def expire_holds() -> dict:
-    return {"expiredCount": db.expire_holds(_now())}
+    now = _now()
+    started = time.perf_counter()
+    expiring = db.expiring_holds(now)   # for tracing only; the UPDATE below is the real rule
+    released = db.expire_holds(now)
+    obs.record_expiry(expiring, released, started)
+    return {"expiredCount": released}

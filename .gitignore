@@ -9,3 +9,6 @@ __pycache__/
 
 node_modules/
 dist/
+
+# Local MCP credentials (never commit)
+.env.mcp

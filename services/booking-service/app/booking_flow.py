@@ -11,10 +11,13 @@ This file only decides the ORDER of the steps and what to undo when one fails.
 """
 import json
 import logging
+import time
 import uuid
 from datetime import timedelta
 
-from . import clients, clock, config, db, rules
+from opentelemetry import trace
+
+from . import clients, clock, config, db, obs, rules
 from .errors import AppError, error_body
 
 log = logging.getLogger("booking-service")
@@ -48,6 +51,7 @@ def _load(booking_id: str) -> dict:
     now = clock.now()
     if b["status"] == rules.HELD and rules.is_hold_expired(b["hold_expires_at"], now):
         if db.mark_expired(booking_id, now, _stale_before(now)):
+            obs.transition(b["event_id"], "EXPIRED")
             log.info("booking expired (found on read)", extra={"bookingId": booking_id})
         b = db.get_booking(booking_id)
     return b
@@ -63,6 +67,10 @@ def create_booking(event_id: int, seats: list[str], customer_email: str) -> dict
     # Seat's, so Booking never accepts a payment for a hold that Seat already dropped.
     started = clock.now()
     hold_expires_at = started + timedelta(seconds=config.HOLD_SECONDS)
+    trace.get_current_span().set_attributes({
+        "booking.id": booking_id, "booking.event_id": event_id,
+        "booking.seat_count": len(seats), "booking.amount_inr": float(amount),
+        "corridor": obs.corridor_of(event_id)})
 
     try:
         clients.hold_seats(booking_id, event_id, seats)
@@ -70,6 +78,7 @@ def create_booking(event_id: int, seats: list[str], customer_email: str) -> dict
         if exc.status_code >= 500:
             # We do not know if Seat held the seats before failing; free them to be safe.
             clients.release_seats(booking_id, event_id, seats)
+        obs.rejection(event_id, "create", exc.code)
         log.info("booking rejected: %s", exc.code, extra={"eventId": event_id, "seats": seats})
         raise
 
@@ -82,6 +91,7 @@ def create_booking(event_id: int, seats: list[str], customer_email: str) -> dict
         clients.release_seats(booking_id, event_id, seats)
         raise
 
+    obs.transition(event_id, rules.HELD)
     log.info("booking created", extra={"bookingId": booking_id, "seats": seats,
                                        "status": rules.HELD})
     return _view(db.get_booking(booking_id))
@@ -97,7 +107,14 @@ def pay_with_idempotency(booking_id: str, idem_key: str, path: str) -> tuple[int
     req_hash = rules.request_fingerprint("POST", path, None)
     existing = db.idem_begin(idem_key, booking_id, req_hash, clock.now())
     if existing is not None:
-        rules.check_idempotent_repeat(existing["request_hash"], existing["status"], req_hash)
+        try:
+            rules.check_idempotent_repeat(existing["request_hash"], existing["status"], req_hash)
+        except AppError as exc:
+            # BR4: 409 = same key still in progress / conflicting, 422 = key reused with another body
+            obs.IDEMPOTENCY.labels("key_reuse" if exc.status_code == 422 else "conflict").inc(
+                exemplar=obs.telemetry.exemplar(keep=True))
+            raise
+        obs.IDEMPOTENCY.labels("replay").inc()
         log.info("idempotent replay: returning saved response",
                  extra={"bookingId": booking_id, "idempotencyKey": idem_key,
                         "savedStatus": existing["response_code"]})
@@ -121,6 +138,19 @@ def pay_with_idempotency(booking_id: str, idem_key: str, path: str) -> tuple[int
 
 def pay(booking_id: str, idem_key: str) -> dict:
     b = _load(booking_id)
+    try:
+        return _pay(b, booking_id, idem_key)
+    except AppError as exc:
+        obs.rejection(b["event_id"], "pay", exc.code)
+        raise
+
+
+def _pay(b: dict, booking_id: str, idem_key: str) -> dict:
+    started = time.perf_counter()
+    corridor = obs.corridor_of(b["event_id"])
+    trace.get_current_span().set_attributes({
+        "booking.id": booking_id, "booking.event_id": b["event_id"],
+        "booking.amount_inr": float(b["amount"]), "corridor": corridor})
     now = clock.now()
     # BR3: only a HELD, unexpired booking can be paid.
     rules.check_payable(b["status"], b["hold_expires_at"], now)
@@ -135,23 +165,33 @@ def pay(booking_id: str, idem_key: str) -> dict:
 
     # Step 1: charge. On any failure the booking stays HELD and can be paid again.
     try:
-        payment = clients.charge(booking_id, b["amount"], idem_key)
+        with obs.span("booking.charge", booking__id=booking_id,
+                      payment__amount_inr=float(b["amount"]), corridor=corridor):
+            payment = clients.charge(booking_id, b["amount"], idem_key)
     except AppError as exc:
+        obs.PAYMENT_ATTEMPTS.labels(corridor, "failed").inc(exemplar=obs.telemetry.exemplar(keep=True))
         db.release_pay_lock(booking_id, idem_key, clock.now())
         log.warning("payment failed; booking stays HELD: %s", exc.code,
                     extra={"bookingId": booking_id})
         raise
     payment_id = str(payment.get("paymentId") or payment.get("id") or "") or None
+    obs.PAYMENT_ATTEMPTS.labels(corridor, "approved").inc()
     log.info("payment approved", extra={"bookingId": booking_id, "paymentId": payment_id})
 
     # Step 2: confirm the seats (only after the money is taken).
     try:
-        clients.confirm_seats(booking_id, b["event_id"], b["seats"])
+        with obs.span("booking.confirm_seats", booking__id=booking_id, corridor=corridor):
+            clients.confirm_seats(booking_id, b["event_id"], b["seats"])
     except clients.SeatConfirmRejected as rej:
         # Known gap (report section 9): the payment went through but Seat has
         # already released the hold. A real system would refund automatically.
         db.release_pay_lock(booking_id, idem_key, clock.now())
-        db.mark_expired(booking_id, clock.now(), _stale_before(clock.now()))
+        if db.mark_expired(booking_id, clock.now(), _stale_before(clock.now())):
+            obs.transition(b["event_id"], "EXPIRED")
+        obs.PAYMENT_ATTEMPTS.labels(corridor, "refund_required").inc(
+            exemplar=obs.telemetry.exemplar(keep=True))
+        obs.flag_refund_required(trace.get_current_span(), booking_id, payment_id,
+                                 b["amount"], b["event_id"], rej.code)
         log.error("REFUND_REQUIRED: paid but seats could not be confirmed (%s)", rej.code,
                   extra={"bookingId": booking_id, "paymentId": payment_id})
         raise AppError(409, "HOLD_EXPIRED",
@@ -170,6 +210,9 @@ def pay(booking_id: str, idem_key: str) -> dict:
         log.error("could not mark booking CONFIRMED after payment",
                   extra={"bookingId": booking_id, "paymentId": payment_id})
         raise AppError(409, "INVALID_STATE_CHANGE", "Booking changed while it was being paid")
+    obs.transition(b["event_id"], rules.CONFIRMED)
+    took = time.perf_counter() - started
+    obs.PAY_TO_TICKET.labels(corridor).observe(took, exemplar=obs.telemetry.exemplar(keep=took > 1.0))
     log.info("booking confirmed", extra={"bookingId": booking_id, "status": rules.CONFIRMED})
 
     # Step 4: notification is best effort and cannot undo the booking.
@@ -190,6 +233,7 @@ def cancel(booking_id: str) -> dict:
         rules.ensure_transition(b["status"], rules.CANCELLED)   # it changed meanwhile
         raise AppError(409, "PAYMENT_IN_PROGRESS",
                        "Booking is being paid right now and cannot be cancelled")
+    obs.transition(b["event_id"], rules.CANCELLED)
     log.info("booking cancelled", extra={"bookingId": booking_id, "status": rules.CANCELLED})
 
     # Booking is CANCELLED first, seats freed second: if the release call fails,
@@ -205,5 +249,7 @@ def expire_due() -> dict:
     """Mark every HELD booking whose hold time has passed as EXPIRED. Safe to run twice."""
     now = clock.now()
     count = db.expire_due_bookings(now, _stale_before(now))
+    if count:
+        obs.BOOKING_TRANSITIONS.labels("other", rules.EXPIRED).inc(count)
     log.info("expiry run", extra={"expiredCount": count})
     return {"expiredCount": count}

@@ -6,7 +6,7 @@ Docs: http://localhost:8002/docs
 import uuid
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from . import config
+from . import config, db
 from .errors import (AppError, app_error_handler, validation_error_handler,
                      unhandled_error_handler)
 from .logging_setup import correlation_id_var, setup_logging
@@ -39,3 +39,9 @@ def health():
 from .api.seats import router as seats_router  # noqa: E402
 
 app.include_router(seats_router)
+
+
+# Observability: traces, /metrics, PII masking, log<->trace ids (see app/telemetry.py).
+from . import telemetry  # noqa: E402
+
+telemetry.init(SERVICE_NAME, app, log, engine=db.engine)

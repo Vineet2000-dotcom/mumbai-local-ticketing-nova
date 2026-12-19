@@ -3,13 +3,14 @@
 import hashlib
 import json
 import logging
+import time
 from decimal import Decimal
 
 import httpx
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from . import config
+from . import config, obs
 from .db import engine
 from .errors import AppError
 from .logging_setup import correlation_id_var
@@ -30,6 +31,7 @@ def process_payment(
     if engine is None:
         raise AppError(503, "DATABASE_UNAVAILABLE", "Payment database is not configured")
 
+    obs.annotate(booking_id, amount)
     request_body = {
         "bookingId": booking_id,
         "amount": format(amount, ".2f"),
@@ -63,6 +65,7 @@ def process_payment(
             raise AppError(503, "PAYMENT_STATE_UNAVAILABLE", "Could not read payment state")
 
         if row["request_hash"] != request_hash:
+            obs.outcome("key_reuse_422")
             raise AppError(
                 422,
                 "IDEMPOTENCY_KEY_REUSED",
@@ -70,6 +73,7 @@ def process_payment(
             )
 
         if row["status"] == "IN_PROGRESS":
+            obs.outcome("in_progress_409")
             raise AppError(
                 409,
                 "REQUEST_IN_PROGRESS",
@@ -90,6 +94,7 @@ def process_payment(
                 saved_body.get("message", "Payment failed"),
             )
 
+        obs.outcome("replay")
         log.info("Idempotent payment replay for booking %s", booking_id)
         return saved_body
 
@@ -106,6 +111,7 @@ def process_payment(
                 {"booking_id": booking_id, "amount": amount},
             )
     except IntegrityError:
+        obs.outcome("duplicate_booking_409")
         body = {
             "code": "PAYMENT_ALREADY_EXISTS",
             "message": "A payment already exists for this booking",
@@ -124,6 +130,8 @@ def process_payment(
     cid = correlation_id_var.get()
     gateway_url = config.GATEWAY_URL.rstrip("/") + "/charge"
 
+    gw_started = time.perf_counter()
+    gw_result = "ok"
     try:
         response = httpx.post(
             gateway_url,
@@ -134,7 +142,18 @@ def process_payment(
         response.raise_for_status()
         gateway_body = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        log.warning("Payment gateway unavailable: %s", type(exc).__name__)
+        if isinstance(exc, httpx.TimeoutException):
+            gw_result = "timeout"
+        elif isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500:
+            gw_result = "http_5xx"
+        else:
+            gw_result = "error"
+        obs.GATEWAY_CALLS.labels(gw_result).inc(exemplar=obs.telemetry.exemplar(keep=True))
+        obs.GATEWAY_SECONDS.labels(gw_result).observe(time.perf_counter() - gw_started,
+                                                       exemplar=obs.telemetry.exemplar(keep=True))
+        obs.outcome("gateway_unavailable", amount)
+        log.warning("Payment gateway unavailable: %s", type(exc).__name__,
+                    extra={"bookingId": booking_id, "gatewayResult": gw_result})
         body = {
             "code": "PAYMENT_GATEWAY_UNAVAILABLE",
             "message": "Payment gateway is unavailable",
@@ -155,6 +174,10 @@ def process_payment(
             )
         raise AppError(503, body["code"], body["message"])
 
+    gw_took = time.perf_counter() - gw_started
+    obs.GATEWAY_CALLS.labels("ok").inc()
+    obs.GATEWAY_SECONDS.labels("ok").observe(gw_took, exemplar=obs.telemetry.exemplar(keep=gw_took > 1.0))
+    obs.outcome("approved", amount)
     result = {
         "bookingId": booking_id,
         "amount": format(amount, ".2f"),

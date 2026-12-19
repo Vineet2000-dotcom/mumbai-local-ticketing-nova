@@ -50,3 +50,9 @@ async def correlation_middleware(request: Request, call_next):
 @app.get("/health", tags=["health"])
 def health():
     return {"status": "UP", "service": SERVICE_NAME}
+
+
+# Observability: traces, /metrics, PII masking, log<->trace ids (see app/telemetry.py).
+from . import telemetry  # noqa: E402
+
+telemetry.init(SERVICE_NAME, app, log, engine=db.engine)
